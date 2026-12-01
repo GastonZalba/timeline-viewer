@@ -1905,6 +1905,35 @@
       overflow: hidden;
     }
 
+    .card-iframe-fallback {
+      display: none;
+    }
+
+    .card-iframe-wrap.embed-failed {
+      min-height: 0;
+      aspect-ratio: auto;
+      overflow: hidden;
+
+      > :not(.card-iframe-fallback) {
+        display: none !important;
+      }
+
+      .card-iframe-fallback {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 34px;
+        padding: 8px 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.04);
+        color: var(--tv-text-muted);
+        font-size: 0.75rem;
+        font-style: italic;
+        text-align: center;
+      }
+    }
+
     .card-subtitle {
       font-size: 0.8em;
       font-weight: 600;

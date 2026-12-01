@@ -2035,6 +2035,7 @@ export default class Timeline {
      * because in api mode the card it holds is a summary, which carries no `temas`.
      */
     protected _ensureCardDetail(cardEl: HTMLElement): Promise<TimelineItem | null>;
+    protected _armEmbedFallback(wrap: HTMLElement): void;
     /** Process the lazy social embeds (Instagram, Twitter, Facebook) once the card is expanded */
     protected _processCardEmbeds(cardEl: HTMLElement): void;
     /** Insert an element before the timeline footer, or append if no footer */

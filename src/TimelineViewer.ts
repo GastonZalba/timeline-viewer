@@ -70,6 +70,9 @@ const JWPLAYER_PLAYER_BASE = 'https://cdn.jwplayer.com/players/';
  */
 const VIDEO_FILE_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'ogv'];
 
+const EMBED_FALLBACK_TIMEOUT_MS = 10000;
+const EMBED_FALLBACK_POLL_MS = 200;
+
 /** Window of `_schedulePageReload`: coalesces a burst of search/filter/sort changes into one request */
 const API_RELOAD_DEBOUNCE_MS = 300;
 
@@ -3201,16 +3204,17 @@ export default class Timeline {
 
   /** Build the embed markup for a parsed link */
   protected _buildEmbed(embedUrl: LinkInfo): string {
+    const fallback = '<div class="card-iframe-fallback" role="status">El material no se puede previsualizar</div>';
     if (embedUrl.type === 'instagram') {
-      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}" data-embed-url="${embedUrl.url}"><div class="card-iframe-shimmer"></div></div>`;
+      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}" data-embed-url="${embedUrl.url}"><div class="card-iframe-shimmer"></div>${fallback}</div>`;
     }
     if (embedUrl.type === 'facebook') {
       // Reel → `fb-video`: Meta solo acepta `/reel/` en `plugins/video.php`, no en `post.php`.
       const fbTag = embedUrl.fbTag === 'video' ? 'fb-video' : 'fb-post';
-      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><div class="${fbTag}" data-href="${embedUrl.url}" data-show-text="true" data-width="auto" data-allowfullscreen="true"></div></div>`;
+      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><div class="${fbTag}" data-href="${embedUrl.url}" data-show-text="true" data-width="auto" data-allowfullscreen="true"></div>${fallback}</div>`;
     }
     if (embedUrl.type === 'twitter') {
-      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><blockquote class="twitter-tweet" data-dnt="true"><a href="${embedUrl.url}"></a></blockquote></div>`;
+      return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><blockquote class="twitter-tweet" data-dnt="true"><a href="${embedUrl.url}"></a></blockquote>${fallback}</div>`;
     }
     if (embedUrl.type === 'video') {
       // `loading="lazy"` es el que hace el trabajo: el bloque vive en un `display: none` mientras
@@ -3220,9 +3224,9 @@ export default class Timeline {
       // (que es lo que `_processCardEmbeds` usa para el ratio real), nunca el archivo. Sin
       // `autoplay` y sin `crossorigin`: este último cortaría la reproducción en los CDN que no
       // mandan headers CORS. El `url` sí se escapa, a diferencia de las ramas de arriba.
-      return `<div class="card-iframe-wrap card-iframe-video"><video class="card-video" src="${this._escapeHtml(embedUrl.url)}" controls playsinline preload="metadata" loading="lazy"></video></div>`;
+      return `<div class="card-iframe-wrap card-iframe-video"><video class="card-video" src="${this._escapeHtml(embedUrl.url)}" controls playsinline preload="metadata" loading="lazy"></video>${fallback}</div>`;
     }
-    return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><iframe src="${embedUrl.url}" frameborder="0" allowfullscreen loading="lazy" title="Contenido embebido"></iframe></div>`;
+    return `<div class="card-iframe-wrap card-iframe-${embedUrl.type}"><div class="card-iframe-shimmer"></div><iframe src="${embedUrl.url}" frameborder="0" allowfullscreen loading="lazy" title="Contenido embebido"></iframe>${fallback}</div>`;
   }
 
   /** Open a lightGallery modal with the provided images */
@@ -6357,8 +6361,89 @@ export default class Timeline {
     return null;
   }
 
+  protected _armEmbedFallback(wrap: HTMLElement): void {
+    if (wrap.dataset.embedFallback === '1') return;
+    wrap.dataset.embedFallback = '1';
+
+    const isInstagram = wrap.classList.contains('card-iframe-instagram');
+    const isInstagramMounted = (media: HTMLIFrameElement | HTMLVideoElement | null): boolean =>
+      isInstagram && !!media && media.classList.contains('instagram-media-rendered');
+
+    let settled = false;
+    let poll: ReturnType<typeof setInterval> | null = null;
+    let timeout: ReturnType<typeof setTimeout> | null = null;
+
+    const stop = () => {
+      if (poll !== null) clearInterval(poll);
+      if (timeout !== null) clearTimeout(timeout);
+      poll = null;
+      timeout = null;
+    };
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      wrap.classList.add('loaded');
+      stop();
+    };
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      wrap.classList.add('embed-failed', 'loaded');
+      stop();
+    };
+    const bind = (media: HTMLIFrameElement | HTMLVideoElement) => {
+      if (media.dataset.embedFallbackBound === '1') return;
+      media.dataset.embedFallbackBound = '1';
+      if (media.tagName === 'VIDEO') {
+        media.addEventListener('loadedmetadata', succeed, { once: true });
+        media.addEventListener('error', fail, { once: true });
+        if ((media as HTMLVideoElement).readyState >= HTMLMediaElement.HAVE_METADATA) succeed();
+      } else {
+        if (!isInstagram) media.addEventListener('load', succeed, { once: true });
+        media.addEventListener('error', fail, { once: true });
+      }
+    };
+
+    const media = wrap.querySelector<HTMLIFrameElement | HTMLVideoElement>('iframe, video');
+    if (media) bind(media);
+    if (isInstagramMounted(media)) succeed();
+    if (settled) return;
+    if (wrap.classList.contains('loaded')) {
+      succeed();
+      return;
+    }
+
+    poll = setInterval(() => {
+      if (!wrap.isConnected || settled) {
+        stop();
+        return;
+      }
+      if (wrap.classList.contains('loaded')) {
+        succeed();
+        return;
+      }
+      const current = wrap.querySelector<HTMLIFrameElement | HTMLVideoElement>('iframe, video');
+      if (current) {
+        bind(current);
+        if (isInstagramMounted(current)) {
+          succeed();
+          return;
+        }
+      }
+    }, EMBED_FALLBACK_POLL_MS);
+
+    timeout = setTimeout(() => {
+      if (!wrap.isConnected) {
+        stop();
+        return;
+      }
+      if (!settled) fail();
+    }, EMBED_FALLBACK_TIMEOUT_MS);
+  }
+
   /** Process the lazy social embeds (Instagram, Twitter, Facebook) once the card is expanded */
   protected _processCardEmbeds(cardEl: HTMLElement): void {
+    cardEl.querySelectorAll<HTMLElement>('.card-iframe-wrap').forEach((wrap) => this._armEmbedFallback(wrap));
     const igWraps = cardEl.querySelectorAll('.card-iframe-instagram');
     if (igWraps.length) {
       setTimeout(() => {
@@ -6387,18 +6472,6 @@ export default class Timeline {
           }, 200);
           setTimeout(() => clearInterval(waitForInstgrm), 15000);
         }
-        igWraps.forEach((igWrap) => {
-          if (!igWrap.classList.contains('loaded')) {
-            const check = setInterval(() => {
-              const iframe = igWrap.querySelector('iframe');
-              if (!iframe) return;
-              clearInterval(check);
-              iframe.addEventListener('load', () => igWrap.classList.add('loaded'), { once: true });
-              setTimeout(() => igWrap.classList.add('loaded'), 3000);
-            }, 100);
-            setTimeout(() => igWrap.classList.add('loaded'), 10000);
-          }
-        });
       }, 150);
     }
     const twWraps = cardEl.querySelectorAll('.card-iframe-twitter') as NodeListOf<HTMLElement>;
@@ -6419,18 +6492,6 @@ export default class Timeline {
             }
           }
         });
-        twWraps.forEach((twWrap) => {
-          if (!twWrap.classList.contains('loaded')) {
-            const check = setInterval(() => {
-              const iframe = twWrap.querySelector('iframe');
-              if (!iframe) return;
-              clearInterval(check);
-              iframe.addEventListener('load', () => twWrap.classList.add('loaded'), { once: true });
-              setTimeout(() => twWrap.classList.add('loaded'), 3000);
-            }, 100);
-            setTimeout(() => twWrap.classList.add('loaded'), 10000);
-          }
-        });
       }, 150);
     }
     const fbWraps = cardEl.querySelectorAll('.card-iframe-facebook') as NodeListOf<HTMLElement>;
@@ -6449,18 +6510,6 @@ export default class Timeline {
               }, 200);
               setTimeout(() => clearInterval(waitForFB), 15000);
             }
-          }
-        });
-        fbWraps.forEach((fbWrap) => {
-          if (!fbWrap.classList.contains('loaded')) {
-            const check = setInterval(() => {
-              const iframe = fbWrap.querySelector('iframe');
-              if (!iframe) return;
-              clearInterval(check);
-              iframe.addEventListener('load', () => fbWrap.classList.add('loaded'), { once: true });
-              setTimeout(() => fbWrap.classList.add('loaded'), 3000);
-            }, 100);
-            setTimeout(() => fbWrap.classList.add('loaded'), 10000);
           }
         });
       }, 150);
@@ -6666,7 +6715,9 @@ export default class Timeline {
             pending++;
             return;
           }
-          iframe.addEventListener('load', () => wrap.classList.add('loaded'), { once: true });
+          if (!wrap.classList.contains('card-iframe-instagram')) {
+            iframe.addEventListener('load', () => wrap.classList.add('loaded'), { once: true });
+          }
           pending++;
         });
         if (pending === 0) clearInterval(scan);

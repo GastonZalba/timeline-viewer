@@ -529,7 +529,7 @@ const allItems = [
     nombre_fuente: 'Nuevo framework CSS anunciado en Instagram',
     resumen_ia: 'Un desarrollador muestra en un reel de Instagram su nuevo framework CSS ligero para prototipado rapido.',
     thumbnail: 'https://picsum.photos/seed/instagram1/600/400',
-    link_web: 'https://www.instagram.com/reel/DQ3zR6-DPGm/',
+    link_web: 'https://www.instagram.com/reel/DfknJ6ZDtgD',
     fecha_publicacion: '2026-06-27',
     fecha_scrapeo: '2026-06-27T14:20:00',
     tonos_sociales: ['Positivo'],
